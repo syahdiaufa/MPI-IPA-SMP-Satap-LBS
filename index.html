@@ -2552,6 +2552,50 @@
       namaSel.innerHTML = list.map(n => `<option value="${n}">${n}</option>`).join('');
     }
 
+    // Membentuk paket UAS 40 soal dari bank resmi kelas dan semester.
+    // 25 PG + 10 Benar/Salah + 5 Isian Singkat.
+    function buildTKAUASQuestions(grade, semester) {
+      const gradeNum = Number(grade) || 7;
+      const semNum = Number(semester) || 1;
+      const bankKey = `${gradeNum}_${semNum}`;
+      // Bank yang saat ini tersedia hanya semester 1 (kelas 7, 8, 9).
+      // Untuk semester 2, sementara gunakan bank semester 1 yang tersedia.
+      const bank = OFFICIAL_UAS_BANK_SEM1[bankKey] || OFFICIAL_UAS_BANK_SEM1[`${gradeNum}_1`];
+      if (!Array.isArray(bank) || bank.length < 25) {
+        throw new Error(`Bank soal UAS kelas ${gradeNum} belum tersedia atau tidak lengkap.`);
+      }
+
+      const shuffle = (arr) => {
+        const copy = arr.slice();
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return copy;
+      };
+
+      const pgItems = shuffle(bank).slice(0, 25);
+      const bsItems = shuffle(bank).slice(0, 10);
+      const isianItems = shuffle(bank).slice(0, 5);
+
+      const pg = pgItems.map(item => ({
+        type: 'pg', bab: item.bab || '', q: item.q, opts: item.opts,
+        ans: Number(item.ans), userAnswer: null, ragu: false
+      }));
+      const bs = bsItems.map(item => ({
+        type: 'bs', bab: item.bab || '', q: item.bs_q,
+        ans: Number(item.bs_ans), userAnswer: null, ragu: false
+      }));
+      const isian = isianItems.map(item => ({
+        type: 'isian', bab: item.bab || '', q: item.isian_q,
+        valid: Array.isArray(item.isian_valid) ? item.isian_valid : [],
+        userAnswer: '', ragu: false
+      }));
+
+      // Urutan jenis soal sesuai struktur yang diumumkan pada halaman login.
+      return pg.concat(bs, isian);
+    }
+
     async function startTKAExamSession() {
       await syncUASAccessFromRemote(true);
       if (!UASControlState.isOpen) {
