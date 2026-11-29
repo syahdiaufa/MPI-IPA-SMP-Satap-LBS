@@ -2403,43 +2403,97 @@
       });
     }
 
+    // Menulis perubahan akses ke server dan memastikan status benar-benar tersimpan.
+    // localStorage hanya cache perangkat; status utama harus berasal dari Google Apps Script.
+    async function saveAndVerifyUASSettings(openBool, durationMinutes = UASControlState.durationMinutes) {
+      const url = localStorage.getItem('libaru_gas_url') || DEFAULT_GAS_URL;
+      if (!url) return false;
+
+      try {
+        await sendResultToGoogleSheets({
+          action: 'updateSettings',
+          akses_uas: openBool ? 'OPEN' : 'CLOSED',
+          durasi_menit: Number(durationMinutes) || 45
+        });
+
+        // POST memakai no-cors sehingga respons POST tidak dapat dibaca.
+        // Verifikasi dengan GET action=getSettings dari server (shared state).
+        for (let attempt = 0; attempt < 8; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const sep = url.includes('?') ? '&' : '?';
+          const res = await fetch(`${url}${sep}action=getSettings&_=${Date.now()}`, { cache: 'no-store' });
+          if (!res.ok) continue;
+          const json = await res.json();
+          const settings = (json && json.settings) ? json.settings : json;
+          const gate = String(settings?.akses_uas ?? settings?.uasAccess ?? '').trim().toUpperCase();
+          const serverOpen = ['OPEN','TRUE','1','BUKA'].includes(gate);
+          const serverDuration = Number(settings?.durasi_menit ?? settings?.durationMinutes ?? settings?.timerMin) || 45;
+          if (serverOpen === Boolean(openBool) && serverDuration === (Number(durationMinutes) || 45)) {
+            applyRemoteUASSettings(settings);
+            return true;
+          }
+        }
+      } catch (err) {
+        console.warn('Gagal menyimpan/verifikasi kontrol UAS:', err);
+      }
+      return false;
+    }
+
     async function setUASAccessControl(openBool) {
       SoundEngine.playClick();
-      UASControlState.isOpen = Boolean(openBool);
-      localStorage.setItem('libaru_uas_open', UASControlState.isOpen ? 'true' : 'false');
+      const desiredOpen = Boolean(openBool);
+      const previousOpen = UASControlState.isOpen;
       updateUASGateBadges();
-      renderTopicCatalog();
-      await sendResultToGoogleSheets({
-        action: 'updateSettings',
-        akses_uas: UASControlState.isOpen ? 'OPEN' : 'CLOSED',
-        durasi_menit: UASControlState.durationMinutes
-      });
+
+      const saved = await saveAndVerifyUASSettings(desiredOpen, UASControlState.durationMinutes);
+      if (saved) {
+        UASControlState.isOpen = desiredOpen;
+        localStorage.setItem('libaru_uas_open', desiredOpen ? 'true' : 'false');
+        updateUASGateBadges();
+        renderTopicCatalog();
+      } else {
+        // Hindari menampilkan status seolah-olah sudah tersimpan lintas perangkat.
+        UASControlState.isOpen = previousOpen;
+        localStorage.setItem('libaru_uas_open', previousOpen ? 'true' : 'false');
+        await syncUASAccessFromRemote(true);
+        updateUASGateBadges();
+        renderTopicCatalog();
+      }
+
       Swal.fire({
-        icon: UASControlState.isOpen ? 'success' : 'warning',
-        title: UASControlState.isOpen ? 'Akses UAS Dibuka!' : 'Akses UAS Ditutup!',
-        text: UASControlState.isOpen
-          ? 'Semua laptop/perangkat yang online otomatis dapat mengakses & login UAS.'
-          : 'Menu UAS telah dikunci kembali di seluruh perangkat.',
-        timer: 1500,
-        showConfirmButton: false
+        icon: saved ? (desiredOpen ? 'success' : 'warning') : 'error',
+        title: saved ? (desiredOpen ? 'Akses UAS Dibuka!' : 'Akses UAS Ditutup!') : 'Gagal Sinkronisasi Akses UAS',
+        text: saved
+          ? `Status ${desiredOpen ? 'DIBUKA' : 'DITUTUP'} telah terverifikasi di server. Perangkat lain akan mengikuti dalam maksimal sekitar 5 detik.`
+          : 'Perubahan belum terverifikasi tersimpan di server. Periksa koneksi Spreadsheet/Apps Script dan fungsi updateSettings pada backend.',
+        timer: saved ? 2200 : undefined,
+        showConfirmButton: !saved
       });
     }
 
     async function setUASDurationSetting(minutes) {
       SoundEngine.playClick();
-      UASControlState.durationMinutes = Number(minutes) || 45;
-      localStorage.setItem('libaru_uas_duration', String(UASControlState.durationMinutes));
-      updateUASGateBadges();
-      await sendResultToGoogleSheets({
-        action: 'updateSettings',
-        akses_uas: UASControlState.isOpen ? 'OPEN' : 'CLOSED',
-        durasi_menit: UASControlState.durationMinutes
-      });
+      const desiredDuration = Number(minutes) || 45;
+      const saved = await saveAndVerifyUASSettings(UASControlState.isOpen, desiredDuration);
+      if (saved) {
+        UASControlState.durationMinutes = desiredDuration;
+        localStorage.setItem('libaru_uas_duration', String(desiredDuration));
+        updateUASGateBadges();
+      } else {
+        await syncUASAccessFromRemote(true);
+        Swal.fire({
+          icon: 'error',
+          title: 'Gagal Menyimpan Durasi',
+          text: 'Durasi belum terverifikasi tersimpan di server. Periksa Apps Script.',
+          showConfirmButton: true
+        });
+        return;
+      }
       Swal.fire({
         icon: 'info',
         title: `Durasi Diatur: ${UASControlState.durationMinutes} Menit`,
-        text: 'Waktu mundur UAS telah diperbarui.',
-        timer: 1300,
+        text: 'Pengaturan durasi telah terverifikasi tersimpan di server.',
+        timer: 1500,
         showConfirmButton: false
       });
     }
